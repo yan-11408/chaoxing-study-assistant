@@ -1,0 +1,28 @@
+# 运行时数据与会话（严禁提交个人 Cookie、二维码与本地题库）
+data/
+logs/
+config.local.json
+.env
+*.pid
+*.log
+*.db
+*.sqlite
+*.sqlite3
+
+# Python 编译缓存与虚拟环境
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+build/
+dist/
+*.egg-info/
+
+# 编辑器与操作系统临时文件
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.tmp

@@ -1,0 +1,42 @@
+{
+  "target_course_keywords": [
+    "大数据算法"
+  ],
+  "locked_course_id": "",
+  "locked_clazz_id": "",
+  "locked_course_name": "",
+  "web_host": "127.0.0.1",
+  "web_port": 18628,
+  "speed": 1.0,
+  "report_interval_sec": 58,
+  "enable_video": true,
+  "enable_audio": true,
+  "enable_document": true,
+  "enable_quiz": true,
+  "enable_video_inline_quiz": true,
+  "quiz_submit_mode": "auto",
+  "quiz_min_confidence_ratio": 0.8,
+  "max_chapter_rounds": 3,
+  "request_timeout": 20,
+  "retry_times": 4,
+  "llm": {
+    "enabled": false,
+    "provider_name": "DeepSeek / OpenAI 兼容接口",
+    "base_url": "https://api.deepseek.com/v1",
+    "api_key": "",
+    "model": "deepseek-chat",
+    "temperature": 0.1,
+    "timeout": 45
+  },
+  "tiku": {
+    "enabled": false,
+    "provider": "generic_json",
+    "url": "",
+    "method": "POST",
+    "token": "",
+    "question_field": "question",
+    "type_field": "type",
+    "options_field": "options",
+    "headers": {}
+  }
+}
