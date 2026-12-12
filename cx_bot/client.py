@@ -14,7 +14,7 @@ import requests
 from bs4 import BeautifulSoup
 from Crypto.Cipher import AES
 
-from .config import COOKIES_PATH, QR_IMAGE_PATH, ensure_dirs, load_config
+from .config import COOKIES_PATH, QR_IMAGE_PATH, atomic_write_text, ensure_dirs, load_config
 from .logger import get_logger
 
 DESKTOP_UA = (
@@ -75,12 +75,30 @@ class ChaoxingClient:
         self.timeout = int(self.cfg.get("request_timeout", 20))
         self.retry_times = int(self.cfg.get("retry_times", 3))
         self._state_lock = threading.RLock()
+        self._request_lock = threading.RLock()
         self._last_request_at = 0.0
         self.uid: Optional[int] = None
         self.name: Optional[str] = None
         self.fid: Optional[int] = None
         self.school: Optional[str] = None
         self._restore_session()
+
+    def update_config(self, config: Dict[str, Any]) -> None:
+        """实时同步最新配置，避免面板修改课程或超时参数后仍沿用旧快照。"""
+        with self._state_lock:
+            self.cfg = dict(config)
+            self.timeout = int(self.cfg.get("request_timeout", 20))
+            self.retry_times = int(self.cfg.get("retry_times", 4))
+
+    def clear_session(self) -> None:
+        """清空内存中的登录态与 Cookie。"""
+        with self._state_lock:
+            with self._request_lock:
+                self.session.cookies.clear()
+            self.uid = None
+            self.name = None
+            self.fid = None
+            self.school = None
 
     # ---------- 基础请求与登录 ----------
 
@@ -131,16 +149,14 @@ class ChaoxingClient:
                     for c in self.session.cookies
                 ],
             }
-            tmp = COOKIES_PATH.with_suffix(".tmp")
-            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-            tmp.replace(COOKIES_PATH)
+            atomic_write_text(COOKIES_PATH, json.dumps(payload, ensure_ascii=False, indent=2))
 
     def is_login(self) -> bool:
         """校验网页会话，并保存 Cookie。
 
         旧版示例中的 /account/name 当前会重定向到 passport404，不能把它
         当成唯一的登录校验。登录 Cookie 中的 _uid/UID 与扫码返回的 uid
-        是同一账号标识；再访问 i.chaoxing.com 触发服务端建立完整会话。
+        是同一账号标识；再访问 i.chaoxing.com 校验未跳转到登录页并建立完整会话。
         """
         try:
             cookie_uid = (
@@ -156,16 +172,27 @@ class ChaoxingClient:
             if not self.uid:
                 return False
 
-            # 这些请求同时让服务端设置课程域所需的会话 Cookie；即使其中一个
-            # 域名返回页面错误，也不能因此丢弃已经拿到的登录 Cookie。
+            # 这些请求同时让服务端设置课程域所需的会话 Cookie；
+            # 若明确重定向到登录页，则判定会话已失效，不再误报已登录。
+            redirected_to_login = 0
+            verified_ok = False
             for url in (
                 "https://i.chaoxing.com/",
                 "https://i.mooc.chaoxing.com/space/index",
             ):
                 try:
-                    self.get(url, referer="https://passport2.chaoxing.com/login", retries=1)
+                    resp = self.get(url, referer="https://passport2.chaoxing.com/login", retries=1)
+                    if "passport2.chaoxing.com/login" in resp.url or 'id="loginForm"' in resp.text:
+                        redirected_to_login += 1
+                    else:
+                        verified_ok = True
+                except LoginExpiredError:
+                    redirected_to_login += 1
                 except Exception:
                     pass
+            if not verified_ok and redirected_to_login > 0:
+                self.uid = None
+                return False
             self.save_cookies()
             return True
         except Exception as exc:
@@ -177,7 +204,7 @@ class ChaoxingClient:
         phone, password = phone.strip(), password
         if not phone or not password:
             return {"status": False, "mes": "请输入手机号和密码。"}
-        self.session.cookies.clear()
+        self.clear_session()
         self.session.headers.update(self._default_headers())
         login_url = "https://passport2.chaoxing.com/login?fid=&newversion=true&refer=https%3A%2F%2Fi.chaoxing.com"
         html = self.get(login_url).text
@@ -223,7 +250,7 @@ class ChaoxingClient:
 
     def get_qr_code(self) -> Dict[str, Any]:
         """申请官方扫码登录二维码并保存为本地图片。"""
-        self.session.cookies.clear()
+        self.clear_session()
         self.session.headers.update(self._default_headers())
         login_url = "https://passport2.chaoxing.com/login?fid=&newversion=true&refer=https%3A%2F%2Fi.chaoxing.com"
         html = self.get(login_url).text
@@ -275,9 +302,8 @@ class ChaoxingClient:
         # type=6/7 表示取消或异常。原实现把这些状态全部当作普通失败，前端
         # 只显示“未登录”，看起来像扫码没有反应。
         if result.get("status"):
-            # 扫码接口本身会返回 uid；先写入内存，再让 is_login 保存会话。
-            # 不依赖已下线的 account/name 接口，也不因后续页面跳转失败误报。
-            if result.get("uid") and not self.uid:
+            # 扫码接口本身会返回 uid；始终以本次扫码返回的新 uid 覆盖，避免切号时残留旧 uid。
+            if result.get("uid"):
                 try:
                     self.uid = int(result["uid"])
                 except (TypeError, ValueError):
@@ -330,21 +356,24 @@ class ChaoxingClient:
         last_exc: Optional[Exception] = None
         for attempt in range(retries):
             try:
-                # 协议客户端保持轻量请求节奏，不做并发轰炸。
-                elapsed = time.monotonic() - self._last_request_at
-                if elapsed < 0.12:
-                    time.sleep(0.12 - elapsed)
-                self._last_request_at = time.monotonic()
-                resp = self.session.request(
-                    method,
-                    url,
-                    params=params,
-                    data=data,
-                    json=json_data,
-                    headers=merged_headers,
-                    timeout=self.timeout,
-                    allow_redirects=True,
-                )
+                # 串行化共享 requests.Session 访问与轻量请求节流，避免多线程并发关闭连接池。
+                with self._request_lock:
+                    elapsed = time.monotonic() - self._last_request_at
+                    if elapsed < 0.12:
+                        time.sleep(0.12 - elapsed)
+                    self._last_request_at = time.monotonic()
+                    resp = self.session.request(
+                        method,
+                        url,
+                        params=params,
+                        data=data,
+                        json=json_data,
+                        headers=merged_headers,
+                        timeout=self.timeout,
+                        allow_redirects=True,
+                    )
+                if resp.status_code == 401:
+                    raise LoginExpiredError(f"登录会话已失效（HTTP 401）：{url}")
                 if resp.status_code in (429, 403) and attempt < retries - 1:
                     time.sleep(2.0 + attempt * 2 + random.random())
                     continue
@@ -353,19 +382,20 @@ class ChaoxingClient:
                     continue
                 if resp.status_code == 404:
                     raise NotFoundError(f"资源不存在（404）：{url}")
-                if resp.status_code in (401, 403, 429):
+                if resp.status_code in (403, 429):
                     raise RiskControlError(f"请求被拒绝（HTTP {resp.status_code}）：{url}")
                 resp.raise_for_status()
                 return resp
-            except (NotFoundError, RiskControlError):
+            except (LoginExpiredError, NotFoundError, RiskControlError):
                 raise
             except Exception as exc:
                 last_exc = exc
-                # 连接被远端重置（如 10054）时主动关闭失效连接池，保留 Cookie，指数退避重试
-                try:
-                    self.session.close()
-                except Exception:
-                    pass
+                # 连接被远端重置（如 10054）时在锁内关闭失效连接池，保留 Cookie，指数退避重试
+                with self._request_lock:
+                    try:
+                        self.session.close()
+                    except Exception:
+                        pass
                 if attempt < retries - 1:
                     time.sleep(min(15.0, 1.5 * (2 ** attempt)))
         raise RequestError(f"请求失败：{method} {url}；{last_exc}", url=url)
@@ -437,6 +467,8 @@ class ChaoxingClient:
                     break
                 if resp is None:
                     resp = candidate
+            except LoginExpiredError:
+                raise
             except Exception as exc:
                 last_error = exc
         if resp is None:
@@ -543,8 +575,7 @@ class ChaoxingClient:
                     return c
             raise RequestError("配置中锁定的目标课程不在当前账号课程列表内。")
 
-        keywords = self.cfg.get("target_course_keywords", [])
-        # 按顺序选择最精确的关键词，默认只匹配“大数据算法”。
+        keywords = [str(k).strip() for k in self.cfg.get("target_course_keywords", []) if str(k).strip()]
         for keyword in keywords:
             matches = [c for c in courses if keyword.lower() in c.get("course_name", "").lower()]
             if matches:
@@ -552,7 +583,9 @@ class ChaoxingClient:
                 self.logger.info("已锁定目标课程：%s", selected["course_name"])
                 return selected
         names = "、".join(c["course_name"] for c in courses[:20])
-        raise RequestError(f"课程列表中没有匹配‘{keywords[0] if keywords else ''}’的课程。当前课程：{names}")
+        if not keywords:
+            raise RequestError(f"尚未锁定目标课程或设置课程关键词。请先在控制面板选择课程。当前课程：{names}")
+        raise RequestError(f"课程列表中没有匹配“{keywords[0]}”的课程。当前课程：{names}")
 
     @staticmethod
     def _parse_query(url: str) -> Dict[str, str]:
@@ -609,6 +642,8 @@ class ChaoxingClient:
                     break
                 if resp is None:
                     resp = candidate
+            except LoginExpiredError:
+                raise
             except Exception as exc:
                 last_error = exc
         if resp is None:
@@ -660,9 +695,10 @@ class ChaoxingClient:
             kid = params.get("knowledgeid") or params.get("chapterid") or params.get("chapterId") or ""
             add_chapter(kid, a.get_text(" ", strip=True))
 
-        # 3) 最后对原始 HTML/JS 做兜底扫描，覆盖模板变量和转义 URL。
-        for m in re.finditer(r"(?:knowledgeid|chapterid|chapterId)[=:'\"\s]+(\d{2,})", resp.text, re.I):
-            add_chapter(m.group(1))
+        # 3) 仅当结构化解析未找到章节时，对原始 HTML/JS 做兜底扫描，避免混入脚本中的无关 ID。
+        if not chapters:
+            for m in re.finditer(r"(?:knowledgeid|chapterid|chapterId)[=:'\"\s]+(\d{2,})", resp.text, re.I):
+                add_chapter(m.group(1))
         self.logger.info("章节目录共 %d 个章节。", len(chapters))
         return chapters
 
@@ -699,6 +735,8 @@ class ChaoxingClient:
                     break
                 if resp is None:
                     resp = candidate
+            except LoginExpiredError:
+                raise
             except Exception as exc:
                 last_error = exc
         if resp is None:
@@ -855,7 +893,7 @@ class ChaoxingClient:
         if not all((course_id, clazz_id, knowledge_id, job_id, object_id, user_id, dtoken)) or duration <= 0:
             raise RequestError("媒体任务参数或 dtoken/duration 不完整，已跳过。")
         playing_time = max(0, min(int(playing_time), duration))
-        other_info = str(card.get("otherInfo") or card.get("otherinfo") or "")
+        other_info = requests.utils.quote(str(card.get("otherInfo") or card.get("otherinfo") or ""), safe="-_.~")
         begins = int(card.get("begins") or 0)
         ends = int(card.get("ends") or 0)
         clip_end = (duration - ends) if (0 < ends < duration) else duration
@@ -865,7 +903,11 @@ class ChaoxingClient:
             f"[{playing_time * 1000}][d_yHJ!$pdA~5][{duration * 1000}][{clip_time}]"
         )
         enc = hashlib.md5(enc_raw.encode("utf-8")).hexdigest()
-        rt = card.get("rt", 0.9) if rt is None else rt
+        raw_rt = card.get("rt", 0.9) if rt is None else rt
+        try:
+            rt_val = float(raw_rt)
+        except (TypeError, ValueError):
+            rt_val = 0.9
         base = report_url or card.get("reportUrl") or defaults.get("reportUrl") or ""
         if not base:
             cpi = str(defaults.get("cpi") or "")
@@ -877,23 +919,25 @@ class ChaoxingClient:
         v_face_enc = video_face_capture_enc or str(card.get("videoFaceCaptureEnc") or "")
         att_dur = int(card.get("attDuration") or duration)
         att_dur_enc = str(card.get("attDurationEnc") or "")
-        url = (
-            f"{url_base}{sep}clazzId={clazz_id}&playingTime={playing_time}&duration={duration}"
-            f"&clipTime={clip_time}&objectId={object_id}&otherInfo={other_info}&jobid={job_id}"
-            f"&userid={user_id}&isdrag={is_drag}&view=pc&enc={enc}&rt={rt}"
-            f"&videoFaceCaptureEnc={v_face_enc}&dtype={dtype}&_t={int(time.time() * 1000)}"
-            f"&attDuration={att_dur}&attDurationEnc={att_dur_enc}&courseEngineInfo=false"
-        )
+
+        def _build_log_url(cur_rt: float) -> str:
+            return (
+                f"{url_base}{sep}clazzId={clazz_id}&playingTime={playing_time}&duration={duration}"
+                f"&clipTime={clip_time}&objectId={object_id}&otherInfo={other_info}&jobid={job_id}"
+                f"&userid={user_id}&isdrag={is_drag}&view=pc&enc={enc}&rt={cur_rt}"
+                f"&videoFaceCaptureEnc={v_face_enc}&dtype={dtype}&_t={int(time.time() * 1000)}"
+                f"&attDuration={att_dur}&attDurationEnc={att_dur_enc}&courseEngineInfo=false"
+            )
+
         ref = referer or (
             "https://mooc1.chaoxing.com/ananas/modules/video/index.html?v=2024-0614-1420"
         )
         try:
-            result = self.get_json(url, referer=ref, headers={"X-Requested-With": "XMLHttpRequest"})
+            result = self.get_json(_build_log_url(rt_val), referer=ref, headers={"X-Requested-With": "XMLHttpRequest"})
         except RiskControlError:
-            # 部分课程要求 rt=1.0，自动切换重试一次
-            alt_rt = 1.0 if float(rt) != 1.0 else 0.9
-            alt_url = url.replace(f"&rt={rt}&", f"&rt={alt_rt}&")
-            result = self.get_json(alt_url, referer=ref, headers={"X-Requested-With": "XMLHttpRequest"})
+            # 部分课程要求 rt=1.0，自动切换并刷新时间戳重试一次
+            alt_rt = 1.0 if rt_val != 1.0 else 0.9
+            result = self.get_json(_build_log_url(alt_rt), referer=ref, headers={"X-Requested-With": "XMLHttpRequest"})
             card["rt"] = alt_rt
         if not result.get("status", False) and "isPassed" not in result:
             raise RequestError(f"媒体进度上报未通过：{result.get('mes') or result}")
@@ -973,11 +1017,13 @@ class ChaoxingClient:
         for url in urls:
             try:
                 candidate = self.get(url, referer=referer)
-                if "passport2.chaoxing.com/login" in candidate.url:
+                if "passport2.chaoxing.com/login" in candidate.url or 'id="loginForm"' in candidate.text:
                     raise LoginExpiredError("登录会话已失效，请重新登录。")
                 resp = candidate
                 if "workId" in candidate.text or "workid" in candidate.text or "stu-work" in candidate.text:
                     break
+            except LoginExpiredError:
+                raise
             except Exception as exc:
                 last_error = exc
         if resp is None:

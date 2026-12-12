@@ -4,6 +4,7 @@ import copy
 import json
 import os
 import threading
+import time
 from pathlib import Path
 from typing import Any, Dict
 
@@ -14,15 +15,17 @@ DATA_DIR = BASE_DIR / "data"
 LOGS_DIR = BASE_DIR / "logs"
 COOKIES_PATH = DATA_DIR / "cookies.json"
 STATE_PATH = DATA_DIR / "state.json"
-FONT_CACHE_PATH = DATA_DIR / "font_cache.json"
 BANK_DB_PATH = DATA_DIR / "question_bank.db"
 PID_PATH = DATA_DIR / "bot.pid"
+PANEL_TOKEN_PATH = DATA_DIR / "panel.token"
 QR_IMAGE_PATH = DATA_DIR / "login_qr.png"
 
+_VALID_QUIZ_MODES = {"auto", "always_draft", "always_submit"}
+_UI_ONLY_LLM_FIELDS = {"has_api_key", "api_key_masked"}
+_UI_ONLY_TIKU_FIELDS = {"has_token", "token_masked"}
+
 DEFAULT_CONFIG: Dict[str, Any] = {
-    "target_course_keywords": [
-        "大数据算法",
-    ],
+    "target_course_keywords": [],
     "locked_course_id": "",
     "locked_clazz_id": "",
     "locked_course_name": "",
@@ -34,7 +37,6 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "enable_audio": True,
     "enable_document": True,
     "enable_quiz": True,
-    "enable_video_inline_quiz": True,
     "quiz_submit_mode": "auto",  # auto | always_draft | always_submit
     "quiz_min_confidence_ratio": 0.8,
     "max_chapter_rounds": 3,
@@ -70,6 +72,27 @@ def ensure_dirs() -> None:
     LOGS_DIR.mkdir(parents=True, exist_ok=True)
 
 
+def atomic_write_text(path: Path, text: str, *, encoding: str = "utf-8", retries: int = 5) -> None:
+    """跨线程/Windows 安全的原子文本写入，应对杀软或索引服务瞬时占锁。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp_path.write_text(text, encoding=encoding)
+    last_err: Exception | None = None
+    for attempt in range(max(1, retries)):
+        try:
+            os.replace(tmp_path, path)
+            return
+        except PermissionError as exc:
+            last_err = exc
+            time.sleep(0.05 * (attempt + 1))
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            raise
+    tmp_path.unlink(missing_ok=True)
+    if last_err is not None:
+        raise last_err
+
+
 def _deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]:
     result = copy.deepcopy(base)
     for k, v in override.items():
@@ -80,14 +103,68 @@ def _deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any
     return result
 
 
+def _sanitize_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    merged = _deep_merge(DEFAULT_CONFIG, cfg)
+    # 清理历史遗留或前端派生字段，保持配置干净
+    merged.pop("enable_video_inline_quiz", None)
+    if isinstance(merged.get("llm"), dict):
+        for field in _UI_ONLY_LLM_FIELDS:
+            merged["llm"].pop(field, None)
+    if isinstance(merged.get("tiku"), dict):
+        for field in _UI_ONLY_TIKU_FIELDS:
+            merged["tiku"].pop(field, None)
+
+    try:
+        spd = float(merged.get("speed", 1.0))
+    except (TypeError, ValueError):
+        spd = 1.0
+    merged["speed"] = max(1.0, min(2.0, round(spd, 2)))
+
+    try:
+        interval = int(merged.get("report_interval_sec", 58))
+    except (TypeError, ValueError):
+        interval = 58
+    merged["report_interval_sec"] = max(25, min(60, interval))
+
+    try:
+        ratio = float(merged.get("quiz_min_confidence_ratio", 0.8))
+    except (TypeError, ValueError):
+        ratio = 0.8
+    merged["quiz_min_confidence_ratio"] = max(0.0, min(1.0, round(ratio, 2)))
+
+    try:
+        rounds = int(merged.get("max_chapter_rounds", 3))
+    except (TypeError, ValueError):
+        rounds = 3
+    merged["max_chapter_rounds"] = max(1, min(5, rounds))
+
+    if merged.get("quiz_submit_mode") not in _VALID_QUIZ_MODES:
+        merged["quiz_submit_mode"] = "auto"
+
+    raw_keywords = merged.get("target_course_keywords", [])
+    if isinstance(raw_keywords, str):
+        raw_keywords = [x.strip() for x in raw_keywords.replace("，", ",").split(",")]
+    if isinstance(raw_keywords, list):
+        seen: set[str] = set()
+        cleaned_kw = []
+        for item in raw_keywords:
+            kw = str(item).strip()
+            if kw and kw not in seen:
+                seen.add(kw)
+                cleaned_kw.append(kw)
+        merged["target_course_keywords"] = cleaned_kw
+    else:
+        merged["target_course_keywords"] = []
+
+    return merged
+
+
 def load_config() -> Dict[str, Any]:
     """加载配置：DEFAULT_CONFIG <- config.json <- config.local.json（本地私有覆盖，不入 Git）。"""
     ensure_dirs()
     with _CONFIG_LOCK:
         if not CONFIG_PATH.exists():
-            tmp_path = CONFIG_PATH.with_suffix(".json.tmp")
-            tmp_path.write_text(json.dumps(DEFAULT_CONFIG, ensure_ascii=False, indent=2), encoding="utf-8")
-            os.replace(tmp_path, CONFIG_PATH)
+            atomic_write_text(CONFIG_PATH, json.dumps(DEFAULT_CONFIG, ensure_ascii=False, indent=2))
         merged = copy.deepcopy(DEFAULT_CONFIG)
         for path in (CONFIG_PATH, CONFIG_LOCAL_PATH):
             if path.exists():
@@ -97,35 +174,16 @@ def load_config() -> Dict[str, Any]:
                         merged = _deep_merge(merged, raw)
                 except Exception:
                     pass
-        return merged
+        return _sanitize_config(merged)
 
 
-def save_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
-    """保存配置：若存在 config.local.json 或包含密钥/课程锁定信息，则写入 config.local.json，保持 config.json 干净可开源。"""
+def save_config(cfg: Dict[str, Any], *, force_local: bool = True) -> Dict[str, Any]:
+    """保存配置：默认写入 config.local.json，避免污染 Git 跟踪的 config.json。"""
     ensure_dirs()
     with _CONFIG_LOCK:
-        merged = _deep_merge(DEFAULT_CONFIG, cfg)
-        try:
-            spd = float(merged.get("speed", 1.0))
-        except (TypeError, ValueError):
-            spd = 1.0
-        merged["speed"] = max(1.0, min(2.0, round(spd, 2)))
-        try:
-            interval = int(merged.get("report_interval_sec", 58))
-        except (TypeError, ValueError):
-            interval = 58
-        merged["report_interval_sec"] = max(25, min(60, interval))
-
-        has_private = bool(
-            CONFIG_LOCAL_PATH.exists()
-            or merged.get("llm", {}).get("api_key")
-            or merged.get("tiku", {}).get("token")
-            or merged.get("locked_course_id")
-        )
-        target_path = CONFIG_LOCAL_PATH if has_private else CONFIG_PATH
-        tmp_path = target_path.with_suffix(".json.tmp")
-        tmp_path.write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp_path, target_path)
+        merged = _sanitize_config(cfg)
+        target_path = CONFIG_LOCAL_PATH if force_local else CONFIG_PATH
+        atomic_write_text(target_path, json.dumps(merged, ensure_ascii=False, indent=2))
         return merged
 
 

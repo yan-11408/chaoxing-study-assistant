@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%230f172a'/><text x='16' y='22' text-anchor='middle' font-size='18' fill='%2338bdf8'>学</text></svg>">
   <title>学习通后台刷课助手</title>
   <style>
     :root{--bg:#0f172a;--card:#111c33;--line:#25324d;--text:#e5e7eb;--muted:#94a3b8;--accent:#38bdf8;--green:#34d399;--red:#fb7185;--yellow:#fbbf24}
@@ -13,7 +14,7 @@
     button{border:0;border-radius:8px;padding:9px 14px;background:var(--accent);color:#062033;cursor:pointer;font-weight:600}button.secondary{background:#263650;color:var(--text)}button.danger{background:#7f1d3a;color:#fff}button:disabled{opacity:.45;cursor:not-allowed}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.row>*{flex:0 0 auto}.two{display:grid;grid-template-columns:1fr 1fr;gap:10px}.muted{color:var(--muted)}.small{font-size:12px}.ok{color:var(--green)}.warn{color:var(--yellow)}.err{color:var(--red)}
     .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.stat{background:#0b1222;border-radius:8px;padding:10px}.stat b{display:block;font-size:20px;color:var(--accent)}.stat span{color:var(--muted);font-size:12px}
     #logs{height:230px;overflow:auto;background:#080e1b;border:1px solid var(--line);border-radius:8px;padding:10px;font:12px/1.55 Consolas,monospace;white-space:pre-wrap}.logline{margin:2px 0}.logline.INFO{color:#cbd5e1}.logline.WARNING{color:var(--yellow)}.logline.ERROR{color:var(--red)}
-    .qr{width:190px;height:190px;background:#fff;padding:8px;border-radius:8px;display:none}.qr img{width:100%;height:100%;object-fit:contain}.notice{padding:10px;border-radius:8px;background:#12263b;color:#bae6fd;margin:10px 0}.hidden{display:none!important}.tabs{display:flex;gap:8px;margin-bottom:12px}.tab{padding:7px 12px;border-radius:7px;background:#1e293b;cursor:pointer;color:var(--muted)}.tab.active{background:var(--accent);color:#062033}
+    .qr{width:190px;height:190px;background:#fff;padding:8px;border-radius:8px;display:none;margin-top:10px}.qr img{width:100%;height:100%;object-fit:contain}.notice{padding:10px;border-radius:8px;background:#12263b;color:#bae6fd;margin:10px 0}.hidden{display:none!important}.tabs{display:flex;gap:8px;margin-bottom:12px}.tab{padding:7px 12px;border-radius:7px;background:#1e293b;cursor:pointer;color:var(--muted)}.tab.active{background:var(--accent);color:#062033}
     @media(max-width:860px){.grid{grid-template-columns:1fr}.stats{grid-template-columns:repeat(2,1fr)}}
   </style>
 </head>
@@ -23,14 +24,14 @@
     <h1>学习通后台刷课助手</h1>
     <span class="badge" id="loginBadge">未登录</span>
   </div>
-  <div class="notice">仅在本机后台运行，不弹出浏览器窗口。目标课程默认匹配“大数据算法”，可在配置中修改关键词或锁定课程。</div>
+  <div class="notice">仅在本机回环地址后台运行，不弹出浏览器窗口。登录后请先“读取课程列表”并锁定目标课程，或在右侧配置关键词自动匹配。</div>
   <div class="grid">
     <div>
       <section class="card">
         <h2>1. 登录学习通</h2>
         <div class="tabs"><div class="tab active" data-tab="qr">扫码登录</div><div class="tab" data-tab="pwd">手机号密码</div></div>
         <div id="tab-qr">
-          <p class="muted small">使用学习通 App 扫描二维码，登录状态只保存在本目录 data/cookies.json。</p>
+          <p class="muted small">使用学习通 App 扫描二维码，登录状态仅保存在本目录 data/cookies.json。</p>
           <div class="row"><button id="getQr">获取二维码</button><span id="qrStatus" class="muted"></span></div>
           <div class="qr" id="qrBox"><img id="qrImg" alt="登录二维码"></div>
         </div>
@@ -39,7 +40,7 @@
           <label>密码</label><input id="password" type="password" autocomplete="current-password" placeholder="学习通密码">
           <div class="row" style="margin-top:12px"><button id="pwdLogin">登录</button><span id="pwdStatus" class="muted"></span></div>
         </div>
-        <div class="row" style="margin-top:12px"><button class="secondary" id="logout">退出本机会话</button></div>
+        <div class="row" style="margin-top:12px"><button class="secondary" id="logout">退出本机会话</button><span id="logoutStatus" class="muted small"></span></div>
       </section>
 
       <section class="card">
@@ -66,17 +67,17 @@
       <section class="card">
         <h2>运行配置</h2>
         <div class="two"><div><label>视频倍速（1.0–2.0）</label><input id="speed" type="number" min="1" max="2" step="0.1"></div><div><label>上报周期（25–60秒）</label><input id="interval" type="number" min="25" max="60" step="1"></div></div>
-        <label>目标课程关键词（逗号分隔，按顺序匹配）</label><input id="keywords" placeholder="大数据算法,计算机网络">
+        <label>目标课程关键词（逗号分隔，按顺序匹配）</label><input id="keywords" placeholder="例如：计算机网络,操作系统">
         <div class="row" style="margin-top:8px"><label class="row small"><input id="enableVideo" type="checkbox" style="width:auto"> 视频</label><label class="row small"><input id="enableAudio" type="checkbox" style="width:auto"> 音频</label><label class="row small"><input id="enableDoc" type="checkbox" style="width:auto"> 文档</label><label class="row small"><input id="enableQuiz" type="checkbox" style="width:auto"> 测验</label></div>
-        <div class="two"><div><label>测验提交策略</label><select id="quizMode"><option value="auto">达到覆盖率才提交</option><option value="always_draft">只保存不提交</option><option value="always_submit">始终提交</option></select></div><div><label>自动提交最低覆盖率</label><input id="quizRatio" type="number" min="0" max="1" step="0.05"></div></div>
+        <div class="two"><div><label>测验提交策略</label><select id="quizMode"><option value="auto">达到覆盖率才提交</option><option value="always_draft">仅预演不提交（缓存不交卷）</option><option value="always_submit">始终提交</option></select></div><div><label>自动提交最低覆盖率</label><input id="quizRatio" type="number" min="0" max="1" step="0.05"></div></div>
         <h3>大模型答题（可选）</h3>
         <label class="row small"><input id="llmEnabled" type="checkbox" style="width:auto"> 启用 OpenAI 兼容接口</label>
         <label>Base URL</label><input id="llmBase" placeholder="https://api.deepseek.com/v1">
-        <div class="two"><div><label>模型</label><input id="llmModel" placeholder="deepseek-chat"></div><div><label>API Key</label><input id="llmKey" type="password" placeholder="留空保留已保存密钥"></div></div>
+        <div class="two"><div><label>模型</label><input id="llmModel" placeholder="deepseek-chat"></div><div><label>API Key</label><input id="llmKey" type="password" placeholder="留空保留已保存密钥（填 clear 清除）"></div></div>
         <h3>通用题库接口（可选）</h3>
         <label class="row small"><input id="tikuEnabled" type="checkbox" style="width:auto"> 启用题库接口</label>
         <label>接口 URL</label><input id="tikuUrl" placeholder="https://example.com/api/answer">
-        <label>Token</label><input id="tikuToken" type="password" placeholder="留空保留已保存 Token">
+        <label>Token</label><input id="tikuToken" type="password" placeholder="留空保留已保存 Token（填 clear 清除）">
         <div class="row" style="margin-top:14px"><button id="saveConfig">保存配置</button><span id="configStatus" class="muted"></span></div>
       </section>
       <section class="card"><h2>运行日志</h2><div id="logs"></div></section>
@@ -85,56 +86,254 @@
 </div>
 <script>
 const $ = id => document.getElementById(id);
-let lastLogSeq = 0, qrTimer = null, statusTimer = null;
-const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const PANEL_TOKEN = {{ token|tojson }};
+const MAX_LOG_NODES = 500;
+let lastLogSeq = 0, qrTimer = null, qrPollSeq = 0, pollTimer = null;
+let lockedCourseId = '', lockedClazzId = '', coursesAutoLoaded = false;
+
 async function api(url, opts={}){
-  const r = await fetch(url, {headers:{'Content-Type':'application/json',...(opts.headers||{})}, ...opts});
-  let data = {}; try{data = await r.json()}catch(e){}
-  if(!r.ok && !data.error) data.error = '请求失败 HTTP '+r.status;
+  const headers = {
+    'Content-Type': 'application/json',
+    'X-Panel-Token': PANEL_TOKEN,
+    ...(opts.headers || {}),
+  };
+  const r = await fetch(url, {...opts, headers});
+  let data = {};
+  try { data = await r.json(); } catch(e) {}
+  if (!r.ok && !data.error) data.error = '请求失败 HTTP ' + r.status;
   return data;
 }
+
 function setText(id, text, cls=''){ const el=$(id); el.textContent=text||''; el.className=cls; }
-function addLog(x){ const d=document.createElement('div'); d.className='logline '+x.level; d.textContent='['+x.time+'] '+x.msg; $('logs').appendChild(d); $('logs').scrollTop=$('logs').scrollHeight; }
-async function refreshLogs(){ const d=await api('/api/logs?since='+lastLogSeq); if(d.ok){ for(const x of d.logs){lastLogSeq=Math.max(lastLogSeq,x.seq);addLog(x);} } }
+
+function addLog(x){
+  const box = $('logs');
+  const nearBottom = (box.scrollHeight - box.scrollTop - box.clientHeight) < 36;
+  const d = document.createElement('div');
+  d.className = 'logline ' + x.level;
+  d.textContent = '[' + x.time + '] ' + x.msg;
+  box.appendChild(d);
+  while (box.childElementCount > MAX_LOG_NODES) {
+    box.removeChild(box.firstElementChild);
+  }
+  if (nearBottom) box.scrollTop = box.scrollHeight;
+}
+
+async function refreshLogs(){
+  const d = await api('/api/logs?since=' + lastLogSeq);
+  if (d.ok) {
+    for (const x of d.logs) {
+      lastLogSeq = Math.max(lastLogSeq, x.seq);
+      addLog(x);
+    }
+  }
+}
+
 function updateState(s){
-  $('loginBadge').textContent=s.logged_in?('已登录 '+(s.user_name||s.uid||'')):'未登录';
-  $('loginBadge').style.color=s.logged_in?'var(--green)':'var(--muted)';
-  $('progressText').textContent=s.progress_text||s.error||'尚未启动。';
-  $('progressText').className=s.phase==='error'?'err':(s.phase==='done'?'ok':'muted');
-  $('statChapter').textContent=s.counters?.chapters_scanned||0; $('statVideo').textContent=s.counters?.video_done||0;
-  $('statQuiz').textContent=s.counters?.quiz_done||0; $('statError').textContent=(s.counters?.errors||0)+(s.counters?.quiz_skipped||0);
+  $('loginBadge').textContent = s.logged_in ? ('已登录 ' + (s.user_name || s.uid || '')) : '未登录';
+  $('loginBadge').style.color = s.logged_in ? 'var(--green)' : 'var(--muted)';
+  $('progressText').textContent = s.progress_text || s.error || '尚未启动。';
+  $('progressText').className = s.phase === 'error' ? 'err' : (s.phase === 'done' ? 'ok' : 'muted');
+  $('statChapter').textContent = s.counters?.chapters_scanned || 0;
+  $('statVideo').textContent = s.counters?.video_done || 0;
+  $('statQuiz').textContent = s.counters?.quiz_done || 0;
+  $('statError').textContent = (s.counters?.errors || 0) + (s.counters?.quiz_skipped || 0);
   const isPaused = !!s.running && s.phase === 'paused';
-  $('startTask').disabled=!!s.running; $('pauseTask').disabled=!s.running || isPaused; $('resumeTask').disabled=!isPaused; $('stopTask').disabled=!s.running;
-  if(s.course_name) setText('targetText','当前目标：'+s.course_name,'ok');
+  const isStopping = s.phase === 'stopping';
+  $('startTask').disabled = !!s.running || isStopping;
+  $('pauseTask').disabled = !s.running || isPaused || isStopping;
+  $('resumeTask').disabled = !isPaused || isStopping;
+  $('stopTask').disabled = !s.running || isStopping;
+  if (s.running && s.course_name) setText('targetText', '正在处理：' + s.course_name, 'ok');
+  if (s.logged_in && !coursesAutoLoaded) {
+    coursesAutoLoaded = true;
+    loadCourses();
+  }
 }
-async function refreshStatus(){ const d=await api('/api/status'); if(d.ok)updateState(d.state); }
+
+async function refreshStatus(){ const d = await api('/api/status'); if (d.ok) updateState(d.state); }
+
 async function loadConfig(){
-  const d=await api('/api/config'); if(!d.ok)return; const c=d.config;
-  $('speed').value=c.speed; $('interval').value=c.report_interval_sec; $('keywords').value=(c.target_course_keywords||[]).join(',');
-  $('enableVideo').checked=!!c.enable_video; $('enableAudio').checked=!!c.enable_audio; $('enableDoc').checked=!!c.enable_document; $('enableQuiz').checked=!!c.enable_quiz;
-  $('quizMode').value=c.quiz_submit_mode; $('quizRatio').value=c.quiz_min_confidence_ratio;
-  $('llmEnabled').checked=!!c.llm.enabled; $('llmBase').value=c.llm.base_url; $('llmModel').value=c.llm.model; $('llmKey').placeholder=c.llm.has_api_key?('已保存 '+c.llm.api_key_masked):'API Key';
-  $('tikuEnabled').checked=!!c.tiku.enabled; $('tikuUrl').value=c.tiku.url; $('tikuToken').placeholder=c.tiku.has_token?('已保存 '+c.tiku.token_masked):'Token';
-  if(c.locked_course_name)setText('targetText','已锁定：'+c.locked_course_name,'ok');
+  const d = await api('/api/config');
+  if (!d.ok) return;
+  const c = d.config;
+  lockedCourseId = c.locked_course_id || '';
+  lockedClazzId = c.locked_clazz_id || '';
+  $('speed').value = c.speed;
+  $('interval').value = c.report_interval_sec;
+  $('keywords').value = (c.target_course_keywords || []).join(',');
+  $('enableVideo').checked = !!c.enable_video;
+  $('enableAudio').checked = !!c.enable_audio;
+  $('enableDoc').checked = !!c.enable_document;
+  $('enableQuiz').checked = !!c.enable_quiz;
+  $('quizMode').value = c.quiz_submit_mode;
+  $('quizRatio').value = c.quiz_min_confidence_ratio;
+  $('llmEnabled').checked = !!c.llm.enabled;
+  $('llmBase').value = c.llm.base_url;
+  $('llmModel').value = c.llm.model;
+  $('llmKey').value = '';
+  $('llmKey').placeholder = c.llm.has_api_key ? ('已保存 ' + c.llm.api_key_masked) : 'API Key';
+  $('tikuEnabled').checked = !!c.tiku.enabled;
+  $('tikuUrl').value = c.tiku.url;
+  $('tikuToken').value = '';
+  $('tikuToken').placeholder = c.tiku.has_token ? ('已保存 ' + c.tiku.token_masked) : 'Token';
+  if (c.locked_course_name) {
+    setText('targetText', '已锁定：' + c.locked_course_name, 'ok');
+  } else {
+    setText('targetText', '未锁定课程（按关键词自动匹配）', 'muted');
+  }
 }
+
 async function saveConfig(){
-  const body={speed:parseFloat($('speed').value||1),report_interval_sec:parseInt($('interval').value||58),target_course_keywords:$('keywords').value.split(/[,，]/).map(x=>x.trim()).filter(Boolean),enable_video:$('enableVideo').checked,enable_audio:$('enableAudio').checked,enable_document:$('enableDoc').checked,enable_quiz:$('enableQuiz').checked,quiz_submit_mode:$('quizMode').value,quiz_min_confidence_ratio:parseFloat($('quizRatio').value||0.8),llm:{enabled:$('llmEnabled').checked,base_url:$('llmBase').value,model:$('llmModel').value,api_key:$('llmKey').value},tiku:{enabled:$('tikuEnabled').checked,url:$('tikuUrl').value,token:$('tikuToken').value}};
-  const d=await api('/api/config',{method:'POST',body:JSON.stringify(body)}); setText('configStatus',d.ok?'已保存':d.error,d.ok?'ok':'err'); if(d.ok)loadConfig();
+  const body = {
+    speed: parseFloat($('speed').value || 1),
+    report_interval_sec: parseInt($('interval').value || 58, 10),
+    target_course_keywords: $('keywords').value.split(/[,，]/).map(x => x.trim()).filter(Boolean),
+    enable_video: $('enableVideo').checked,
+    enable_audio: $('enableAudio').checked,
+    enable_document: $('enableDoc').checked,
+    enable_quiz: $('enableQuiz').checked,
+    quiz_submit_mode: $('quizMode').value,
+    quiz_min_confidence_ratio: parseFloat($('quizRatio').value || 0.8),
+    llm: {enabled: $('llmEnabled').checked, base_url: $('llmBase').value.trim(), model: $('llmModel').value.trim(), api_key: $('llmKey').value},
+    tiku: {enabled: $('tikuEnabled').checked, url: $('tikuUrl').value.trim(), token: $('tikuToken').value},
+  };
+  const d = await api('/api/config', {method: 'POST', body: JSON.stringify(body)});
+  setText('configStatus', d.ok ? '已保存并即时生效' : d.error, d.ok ? 'ok' : 'err');
+  if (d.ok) loadConfig();
 }
+
+function stopQrPoll(){
+  qrPollSeq += 1;
+  if (qrTimer) { clearTimeout(qrTimer); qrTimer = null; }
+}
+
 async function getQr(){
-  clearInterval(qrTimer); setText('qrStatus','正在获取二维码…');
-  const d=await api('/api/login/qr',{method:'POST',body:'{}'});
-  if(!d.ok){setText('qrStatus',d.error,'err');return;}
-  $('qrImg').src=d.result.image_url; $('qrBox').style.display='block'; setText('qrStatus','请用学习通 App 扫码，等待确认…');
-  qrTimer=setInterval(async()=>{try{const x=await api('/api/login/qr/check',{method:'POST',body:'{}'}); if(x.ok&&x.result?.status){clearInterval(qrTimer);setText('qrStatus','扫码登录成功，正在读取课程…','ok');refreshStatus();loadCourses();}else if(x.ok){setText('qrStatus',x.result?.message||'等待扫码…','muted');}else if(x.expired||x.cancelled){clearInterval(qrTimer);setText('qrStatus',x.error,'err');}else{setText('qrStatus',x.error||'扫码状态查询失败','err');}}catch(e){setText('qrStatus','网络异常，正在重试…','err');}},2000);
+  stopQrPoll();
+  const seq = qrPollSeq;
+  setText('qrStatus', '正在获取二维码…', 'muted');
+  const d = await api('/api/login/qr', {method: 'POST', body: '{}'});
+  if (seq !== qrPollSeq) return;
+  if (!d.ok) { setText('qrStatus', d.error, 'err'); return; }
+  $('qrImg').src = d.result.image_url;
+  $('qrBox').style.display = 'block';
+  setText('qrStatus', '请用学习通 App 扫码，等待确认…', 'muted');
+  // 严格串行轮询，避免后端校验耗时 > 2s 时并发重入触发重复拉取课程。
+  const pollOnce = async () => {
+    if (seq !== qrPollSeq) return;
+    try {
+      const x = await api('/api/login/qr/check', {method: 'POST', body: '{}'});
+      if (seq !== qrPollSeq) return;
+      if (x.ok && x.result?.status) {
+        stopQrPoll();
+        setText('qrStatus', '扫码登录成功，正在读取课程…', 'ok');
+        coursesAutoLoaded = true;
+        await refreshStatus();
+        await loadCourses();
+        return;
+      }
+      if (x.ok) {
+        setText('qrStatus', x.result?.message || '等待扫码…', 'muted');
+      } else if (x.expired || x.cancelled) {
+        stopQrPoll();
+        setText('qrStatus', x.error, 'err');
+        return;
+      } else {
+        setText('qrStatus', x.error || '扫码状态查询失败', 'err');
+      }
+    } catch(e) {
+      if (seq !== qrPollSeq) return;
+      setText('qrStatus', '网络异常，正在重试…', 'err');
+    }
+    if (seq === qrPollSeq) {
+      qrTimer = setTimeout(pollOnce, 2000);
+    }
+  };
+  qrTimer = setTimeout(pollOnce, 2000);
 }
-async function pwdLogin(){setText('pwdStatus','登录中…');const d=await api('/api/login/password',{method:'POST',body:JSON.stringify({phone:$('phone').value,password:$('password').value})});setText('pwdStatus',d.ok?'登录成功':(d.result?.mes||d.error),d.ok?'ok':'err');if(d.ok)refreshStatus();}
-async function loadCourses(){setText('courseStatus','读取中…');const d=await api('/api/courses');if(!d.ok){setText('courseStatus',d.error,'err');return;}const sel=$('courseSelect');sel.innerHTML='<option value="">按关键词自动匹配</option>';for(const c of d.courses){const o=document.createElement('option');o.value=JSON.stringify({course_id:c.course_id,clazz_id:c.clazz_id,course_name:c.course_name});o.textContent=c.course_name+'（'+c.course_id+'）';sel.appendChild(o);}setText('courseStatus','共 '+d.courses.length+' 门课程','ok');}
-async function lockCourse(){const v=$('courseSelect').value;if(!v){setText('targetText','已切换为关键词自动匹配');await api('/api/target',{method:'POST',body:JSON.stringify({course_id:'',clazz_id:'',course_name:''})});return;}const d=await api('/api/target',{method:'POST',body:v});setText('targetText',d.ok?'已锁定目标课程':d.error,d.ok?'ok':'err');}
-for(const tab of document.querySelectorAll('.tab'))tab.onclick=()=>{document.querySelectorAll('.tab').forEach(x=>x.classList.remove('active'));tab.classList.add('active');$('tab-qr').classList.toggle('hidden',tab.dataset.tab!=='qr');$('tab-pwd').classList.toggle('hidden',tab.dataset.tab!=='pwd');};
-$('getQr').onclick=getQr;$('pwdLogin').onclick=pwdLogin;$('logout').onclick=async()=>{await api('/api/logout',{method:'POST',body:'{}'});refreshStatus();};$('loadCourses').onclick=loadCourses;$('lockCourse').onclick=lockCourse;$('saveConfig').onclick=saveConfig;
-$('startTask').onclick=async()=>{const d=await api('/api/task/start',{method:'POST',body:'{}'});if(!d.ok)alert(d.error);refreshStatus();};$('pauseTask').onclick=async()=>{await api('/api/task/pause',{method:'POST',body:'{}'});refreshStatus();};$('resumeTask').onclick=async()=>{await api('/api/task/resume',{method:'POST',body:'{}'});refreshStatus();};$('stopTask').onclick=async()=>{await api('/api/task/stop',{method:'POST',body:'{}'});refreshStatus();};
-loadConfig();refreshStatus();refreshLogs();statusTimer=setInterval(()=>{refreshStatus();refreshLogs();},2500);
+
+async function pwdLogin(){
+  stopQrPoll();
+  setText('pwdStatus', '登录中…', 'muted');
+  const d = await api('/api/login/password', {method: 'POST', body: JSON.stringify({phone: $('phone').value, password: $('password').value})});
+  setText('pwdStatus', d.ok ? '登录成功' : (d.result?.mes || d.error), d.ok ? 'ok' : 'err');
+  if (d.ok) {
+    $('password').value = '';
+    coursesAutoLoaded = true;
+    await refreshStatus();
+    await loadCourses();
+  }
+}
+
+async function loadCourses(){
+  setText('courseStatus', '读取中…', 'muted');
+  const d = await api('/api/courses');
+  if (!d.ok) { setText('courseStatus', d.error, 'err'); return; }
+  const sel = $('courseSelect');
+  sel.innerHTML = '<option value="">按关键词自动匹配</option>';
+  for (const c of d.courses) {
+    const o = document.createElement('option');
+    o.value = JSON.stringify({course_id: c.course_id, clazz_id: c.clazz_id, course_name: c.course_name});
+    o.textContent = c.course_name + '（' + c.course_id + '）';
+    if (lockedCourseId && String(c.course_id) === String(lockedCourseId) && (!lockedClazzId || String(c.clazz_id) === String(lockedClazzId))) {
+      o.selected = true;
+    }
+    sel.appendChild(o);
+  }
+  setText('courseStatus', '共 ' + d.courses.length + ' 门课程', 'ok');
+}
+
+async function lockCourse(){
+  const v = $('courseSelect').value;
+  if (!v) {
+    const d = await api('/api/target', {method: 'POST', body: JSON.stringify({course_id: '', clazz_id: '', course_name: ''})});
+    if (d.ok) { lockedCourseId = ''; lockedClazzId = ''; }
+    setText('targetText', d.ok ? '已切换为关键词自动匹配' : d.error, d.ok ? 'muted' : 'err');
+    return;
+  }
+  const parsed = JSON.parse(v);
+  const d = await api('/api/target', {method: 'POST', body: v});
+  if (d.ok) { lockedCourseId = parsed.course_id; lockedClazzId = parsed.clazz_id; }
+  setText('targetText', d.ok ? ('已锁定：' + parsed.course_name) : d.error, d.ok ? 'ok' : 'err');
+}
+
+for (const tab of document.querySelectorAll('.tab')) {
+  tab.onclick = () => {
+    document.querySelectorAll('.tab').forEach(x => x.classList.remove('active'));
+    tab.classList.add('active');
+    $('tab-qr').classList.toggle('hidden', tab.dataset.tab !== 'qr');
+    $('tab-pwd').classList.toggle('hidden', tab.dataset.tab !== 'pwd');
+  };
+}
+
+$('getQr').onclick = getQr;
+$('pwdLogin').onclick = pwdLogin;
+$('logout').onclick = async () => {
+  stopQrPoll();
+  coursesAutoLoaded = false;
+  const d = await api('/api/logout', {method: 'POST', body: '{}'});
+  $('qrBox').style.display = 'none';
+  $('courseSelect').innerHTML = '<option value="">按关键词自动匹配</option>';
+  setText('logoutStatus', d.ok ? '已退出本机会话' : d.error, d.ok ? 'ok' : 'err');
+  refreshStatus();
+};
+$('loadCourses').onclick = loadCourses;
+$('lockCourse').onclick = lockCourse;
+$('saveConfig').onclick = saveConfig;
+$('startTask').onclick = async () => { const d = await api('/api/task/start', {method: 'POST', body: '{}'}); if (!d.ok) alert(d.error || '启动失败'); refreshStatus(); };
+$('pauseTask').onclick = async () => { await api('/api/task/pause', {method: 'POST', body: '{}'}); refreshStatus(); };
+$('resumeTask').onclick = async () => { await api('/api/task/resume', {method: 'POST', body: '{}'}); refreshStatus(); };
+$('stopTask').onclick = async () => { await api('/api/task/stop', {method: 'POST', body: '{}'}); refreshStatus(); };
+
+async function pollLoop(){
+  try {
+    await refreshStatus();
+    await refreshLogs();
+  } catch(e) {}
+  pollTimer = setTimeout(pollLoop, document.hidden ? 5000 : 2500);
+}
+
+loadConfig().then(pollLoop);
 </script>
 </body>
 </html>

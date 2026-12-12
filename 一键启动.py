@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib
 import importlib.util
 import json
 import os
@@ -16,8 +17,19 @@ LOG_DIR = BASE_DIR / "logs"
 INFO_PATH = DATA_DIR / "service.json"
 PID_PATH = DATA_DIR / "bot.pid"
 REQ_PATH = BASE_DIR / "requirements.txt"
+SERVICE_LOG_MAX_BYTES = 2 * 1024 * 1024
 
 REQUIRED_MODULES = ("requests", "bs4", "Crypto", "flask")
+
+
+def _rotate_service_log(log_path: Path) -> None:
+    """服务日志超过 2MB 时自动轮转备份，避免长期运行无限膨胀。"""
+    try:
+        if log_path.exists() and log_path.stat().st_size > SERVICE_LOG_MAX_BYTES:
+            backup = log_path.with_suffix(".log.1")
+            os.replace(log_path, backup)
+    except Exception:
+        pass
 
 
 def _resolve_python(windowless: bool = True) -> str:
@@ -52,7 +64,9 @@ def ensure_dependencies() -> bool:
             "--disable-pip-version-check",
         ],
     ]
-    with open(LOG_DIR / "service.log", "a", encoding="utf-8") as log_file:
+    service_log = LOG_DIR / "service.log"
+    _rotate_service_log(service_log)
+    with open(service_log, "a", encoding="utf-8") as log_file:
         log_file.write(f"[Launcher] 检测到缺失依赖 {missing}，正在自动安装...\n")
         log_file.flush()
         for cmd in cmds:
@@ -67,10 +81,12 @@ def ensure_dependencies() -> bool:
                     timeout=180,
                 )
                 if res.returncode == 0:
+                    importlib.invalidate_caches()
                     return True
             except Exception as exc:
                 log_file.write(f"[Launcher] 依赖安装尝试失败：{exc}\n")
                 log_file.flush()
+    importlib.invalidate_caches()
     return all(importlib.util.find_spec(m) is not None for m in REQUIRED_MODULES)
 
 
@@ -105,7 +121,9 @@ def start_service(port: int) -> subprocess.Popen | None:
     }
     if os.name == "nt":
         kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
-    with open(LOG_DIR / "service.log", "a", encoding="utf-8") as log_file:
+    service_log = LOG_DIR / "service.log"
+    _rotate_service_log(service_log)
+    with open(service_log, "a", encoding="utf-8") as log_file:
         kwargs["stdout"] = log_file
         kwargs["stderr"] = log_file
         process = subprocess.Popen([_resolve_python(windowless=True), "-m", "cx_bot.web"], **kwargs)
