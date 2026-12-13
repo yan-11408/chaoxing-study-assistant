@@ -286,7 +286,7 @@ class CourseWorker:
                     _, chapter_incomplete = self._process_chapter(course, chapter)
                     incomplete_in_round += chapter_incomplete
                     self.state.inc("chapters_scanned", persist=False)
-                except InterruptedError:
+                except (InterruptedError, LoginExpiredError):
                     raise
                 except Exception as exc:
                     self.state.inc("errors")
@@ -359,7 +359,7 @@ class CourseWorker:
                     completed = self._process_card(course, chapter, card)
                     if not completed:
                         incomplete_count += 1
-                except InterruptedError:
+                except (InterruptedError, LoginExpiredError):
                     raise
                 except Exception as exc:
                     self.state.inc("errors")
@@ -703,8 +703,9 @@ class CourseWorker:
             self.logger.info("作业 %s 求解覆盖率 %.0f%% 低于阈值，暂不提交。", work_id, solved_count / total * 100 if total else 0)
             return False
         submit_data = build_work_submit_data(questions, answers, hidden)
-        submit_url = self._extract_submit_url(html) or (
-            f"https://mooc1.chaoxing.com/mooc-ans/work/saveStudentWork?workId={work_id}&courseId={course_id}&classId={clazz_id}"
+        submit_url = self._extract_submit_url(html, base_url=referer) or (
+            f"https://mooc1.chaoxing.com/mooc-ans/work/addStudentWorkNewWeb"
+            f"?_classId={clazz_id}&courseid={course_id}&workid={work_id}&ua=pc&formType=post&saveStatus=1&version=1"
         )
         result = self.client.submit_work(submit_url, submit_data, referer=referer or submit_url)
         if result.get("status") is False or result.get("success") is False:
@@ -713,18 +714,38 @@ class CourseWorker:
         return True
 
     @staticmethod
-    def _extract_submit_url(html: str) -> Optional[str]:
+    def _extract_submit_url(html: str, base_url: Optional[str] = None) -> Optional[str]:
         import re
+        from urllib.parse import urljoin
+        from bs4 import BeautifulSoup
 
-        m = re.search(
-            r"(?:url|action)\s*[:=]\s*['\"]([^'\"]*(?:saveStudentWork|submitWork|work/submit)[^'\"]*)['\"]",
-            html,
-            re.I,
-        )
-        if m:
-            u = m.group(1)
-            return u if u.startswith("http") else "https://mooc1.chaoxing.com" + (u if u.startswith("/") else "/" + u)
-        return None
+        action = ""
+        if html:
+            soup = BeautifulSoup(html, "html.parser")
+            form = (
+                soup.select_one('form#form1[action], form[name="form1"][action]')
+                or soup.select_one('form[action*="StudentWork"], form[action*="submitWork"], form[action*="work/"]')
+            )
+            if form and form.get("action"):
+                action = str(form.get("action")).strip()
+        if not action and html:
+            m = re.search(
+                r"(?:url|action)\s*[:=]\s*['\"]([^'\"]*(?:addStudentWorkNewWeb|addStudentWorkNew|saveStudentWork|submitWork|work/submit)[^'\"]*)['\"]",
+                html,
+                re.I,
+            )
+            if m:
+                action = m.group(1).strip()
+        if not action:
+            return None
+        resolved = urljoin(base_url or "https://mooc1.chaoxing.com/mooc-ans/work/", action)
+        # 对齐官方 confirmSubmitWork() -> version(document.form1.action) 追加参数
+        if "addStudentWork" in resolved:
+            for k, v in (("ua", "pc"), ("formType", "post"), ("saveStatus", "1"), ("version", "1")):
+                if f"{k}=" not in resolved:
+                    sep = "&" if "?" in resolved else "?"
+                    resolved = f"{resolved}{sep}{k}={v}"
+        return resolved
 
     @staticmethod
     def _questions_from_api(detail: Dict[str, Any]) -> List[Dict[str, Any]]:

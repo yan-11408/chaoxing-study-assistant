@@ -184,10 +184,14 @@ class QuestionBank:
         with self.lock:
             # 1. 优先按 qhash 精确匹配（防跨测验串答，且支持选项乱序）
             row = self.conn.execute("SELECT * FROM answers WHERE qhash=? ORDER BY updated_at DESC LIMIT 1", (qhash,)).fetchone()
-            # 2. 若未命中且存在可信平台 qid，再按 qid 回查并校验题干一致
+            # 2. 若未命中且存在可信平台 qid，再按 qid 回查并校验题干与题型一致（防止旧版空题型错缓存污染）
             if not row and _is_reliable_qid(qid, has_real_id):
                 cand = self.conn.execute("SELECT * FROM answers WHERE qid=?", (str(qid),)).fetchone()
-                if cand and (not norm_question or clean_text(cand["question"]) == norm_question):
+                if (
+                    cand
+                    and (not norm_question or clean_text(cand["question"]) == norm_question)
+                    and (not qtype or str(cand["qtype"] or "") == str(qtype))
+                ):
                     row = cand
             if not row:
                 return None
@@ -383,7 +387,21 @@ class AnswerSolver:
             if isinstance(raw, bool):
                 return raw
             val = normalize_answer(str(raw))
-            return True if val == "true" else False if val == "false" else None
+            if val == "true":
+                return True
+            if val == "false":
+                return False
+            # 兼容题库返回选项字母（如 A/B）对应 value="true"/"false" 的情况
+            letters = extract_letters(str(raw))
+            if letters:
+                for o in options:
+                    if str(o.get("label", "")).upper() == letters[0]:
+                        ov = normalize_answer(str(o.get("value") or o.get("text") or ""))
+                        if ov == "true":
+                            return True
+                        if ov == "false":
+                            return False
+            return None
         if qtype in TYPE_FILL:
             if isinstance(raw, list):
                 return [clean_text(x) for x in raw]
@@ -411,7 +429,9 @@ def parse_questions_from_work_html(html: str) -> Tuple[List[Dict[str, Any]], Dic
     soup = BeautifulSoup(html, "html.parser")
     hidden: Dict[str, str] = {}
     for inp in soup.select("input[type=hidden][name]"):
-        hidden[inp.get("name")] = inp.get("value", "")
+        name = inp.get("name")
+        if name:
+            hidden[name] = inp.get("value") or ""
     questions: List[Dict[str, Any]] = []
     raw_containers = soup.select(".questionLi, .TiMu, .question, li[data-questionid], div[data-questionid]")
     if not raw_containers:
@@ -428,37 +448,54 @@ def parse_questions_from_work_html(html: str) -> Tuple[List[Dict[str, Any]], Dic
             continue
         names = [i.get("name", "") for i in inputs]
         if not qid:
-            m = re.search(r"(?:answer|question|q)[_\-]?(\d+)", " ".join(names))
+            m = re.search(r"(?:answertype|answercheck|answer|question|q)[_\-]?(\d+)", " ".join(names))
             qid = m.group(1) if m else ""
         title_tag = box.select_one(".questionName, .question-title, .stem, .subject, h3, .colorShallow")
         title = title_tag.get_text(" ", strip=True) if title_tag else ""
         if not title:
             title = box.get_text(" ", strip=True)[:500]
-        qtype = box.get("data-type") or box.get("data-questiontype") or ""
+
+        # 1. 优先读取官方隐藏字段 answertype{qid}（最权威的 0/1/2/3 题型码）
+        qtype = ""
+        if qid and hidden.get(f"answertype{qid}"):
+            qtype = str(hidden[f"answertype{qid}"]).strip()
+        if not qtype:
+            type_inp = box.select_one('input[name^="answertype"]')
+            if type_inp and type_inp.get("value"):
+                qtype = str(type_inp.get("value")).strip()
+        if not qtype:
+            qtype = str(box.get("data-type") or box.get("data-questiontype") or "").strip()
         type_tag = box.select_one(".questionType, .type, .newZongHe")
         if type_tag and not qtype:
             qtype = type_tag.get_text(" ", strip=True)
+
         options: List[Dict[str, Any]] = []
         seen_radios: set[int] = set()
         seen_opt_keys: set[Tuple[str, str]] = set()
+        has_checkbox = False
+        opt_values: set[str] = set()
         for li in box.select(".answerBg, .answer_p, .option, li"):
             radio = li.select_one("input[type=radio], input[type=checkbox]")
             if not radio or id(radio) in seen_radios:
                 continue
             seen_radios.add(id(radio))
-            val = radio.get("value", "")
+            if (radio.get("type") or "").lower() == "checkbox":
+                has_checkbox = True
+            val = str(radio.get("value") or "")
             in_name = radio.get("name", "")
             opt_key = (in_name, val)
             if in_name and val and opt_key in seen_opt_keys:
                 continue
             seen_opt_keys.add(opt_key)
-            label = val if re.fullmatch(r"[A-Za-z]", val or "") else option_label(len(options))
+            if val:
+                opt_values.add(val.lower())
+            label = val if re.fullmatch(r"[A-Za-z]", val) else option_label(len(options))
             text = li.get_text(" ", strip=True)
             text = re.sub(r"^[A-Z][.、\s]*", "", text).strip()
             options.append({"label": label.upper(), "value": val, "text": text, "input_name": in_name})
         # 兼容新版 mooc2 无 radio 结构（div.answerBg[data="A"] + hidden answer{qid}）
         if not options:
-            ans_field = next((n for n in names if "answer" in n.lower()), f"answer{qid}" if qid else "")
+            ans_field = next((n for n in names if "answer" in n.lower() and not n.lower().startswith("answertype")), f"answer{qid}" if qid else "")
             for opt_el in box.select(".answerBg[data], .stem_answer [data]"):
                 raw_data = str(opt_el.get("data", "")).strip()
                 if not re.fullmatch(r"[A-Za-z]", raw_data):
@@ -470,6 +507,16 @@ def parse_questions_from_work_html(html: str) -> Tuple[List[Dict[str, Any]], Dic
                 text = opt_el.get_text(" ", strip=True)
                 text = re.sub(r"^[A-Z][.、\s]*", "", text).strip()
                 options.append({"label": lbl, "value": lbl, "text": text, "input_name": ans_field})
+
+        # 2. 若仍无题型码，根据控件类型和选项值兜底推断多选/判断/单选
+        if not qtype:
+            if opt_values == {"true", "false"}:
+                qtype = "3"
+            elif has_checkbox:
+                qtype = "1"
+            elif options:
+                qtype = "0"
+
         if not qid and not options:
             continue
         has_real_id = bool(qid)
@@ -488,8 +535,16 @@ def parse_questions_from_work_html(html: str) -> Tuple[List[Dict[str, Any]], Dic
 
 
 def build_work_submit_data(questions: List[Dict[str, Any]], answers: Dict[str, Any], hidden: Dict[str, str]) -> Dict[str, Any]:
-    """按网页表单命名构造提交参数，未作答题目保持原值，避免覆盖与隐藏占位值污染。"""
+    """按超星网页端 form1.serialize() 规范构造提交参数。"""
     data: Dict[str, Any] = dict(hidden)
+    # 正式交卷时 pyFlag 置空，补齐官方 answerwqbid（所有题号逗号拼接加尾逗号）
+    if "pyFlag" in data:
+        data["pyFlag"] = ""
+    if "answerwqbid" in data and not data.get("answerwqbid"):
+        real_ids = [str(q["id"]) for q in questions if q.get("has_real_id", True) and str(q["id"]).isdigit()]
+        if real_ids:
+            data["answerwqbid"] = ",".join(real_ids) + ","
+
     written_choice_fields: set[str] = set()
     for q in questions:
         qid = str(q["id"])
@@ -501,24 +556,26 @@ def build_work_submit_data(questions: List[Dict[str, Any]], answers: Dict[str, A
         if qtype in TYPE_JUDGE or "判断" in qtype:
             val = "true" if answer is True else "false"
             for name in names:
-                if name.startswith("answer") or "answer" in name:
+                if (name.startswith("answer") or "answer" in name) and not name.startswith("answertype"):
                     data[name] = val
                     break
         elif qtype in TYPE_FILL or "填空" in qtype:
             vals = answer if isinstance(answer, list) else [answer]
-            answer_names = [n for n in names if "answer" in n]
+            answer_names = [n for n in names if "answer" in n and not n.startswith("answertype")]
             for i, name in enumerate(answer_names):
                 if i < len(vals):
                     data[name] = vals[i]
         else:
             letters = answer if isinstance(answer, list) else [answer]
-            letters = [str(x).upper() for x in letters]
+            letters = sorted({str(x).upper() for x in letters if str(x).strip()})
+            selected_vals: List[str] = []
             for opt in q.get("options", []):
                 name = opt.get("input_name")
                 if not name:
                     continue
                 val = opt.get("value") or opt.get("label")
                 if opt.get("label", "").upper() in letters:
+                    selected_vals.append(str(val))
                     # 首次写入直接覆盖 hidden 里的空占位值（如 ""），仅同一题多选时才合并为列表。
                     if name not in written_choice_fields:
                         data[name] = val
@@ -527,4 +584,9 @@ def build_work_submit_data(questions: List[Dict[str, Any]], answers: Dict[str, A
                         old = data[name] if isinstance(data[name], list) else [data[name]]
                         if val not in old:
                             data[name] = old + [val]
+            # 对齐官方 addcheck(id) JS：多选题除 answercheck{qid} 外，还必须把拼合字符串写入隐藏域 answer{qid}
+            if (qtype in TYPE_MULTI or "多选" in qtype) and qid:
+                hidden_ans_key = f"answer{qid}"
+                if hidden_ans_key in data or hidden_ans_key in names:
+                    data[hidden_ans_key] = "".join(selected_vals or letters)
     return data

@@ -461,6 +461,95 @@ class WorkerAndClientTests(_TempEnvMixin, unittest.TestCase):
         self.assertEqual(resp.status_code, 409)
         self.assertFalse(resp.get_json()["ok"])
 
+    def test_video_progress_preserves_other_info_course_id(self) -> None:
+        client = ChaoxingClient(config_mod.load_config())
+        client.uid = 341711646
+        captured_urls: list[str] = []
+
+        def _fake_get_json(url, **kwargs):
+            captured_urls.append(url)
+            return {"status": True, "isPassed": False}
+
+        card = {
+            "dtoken": "14eb68894460e21ac0f5f9cd3ed23d78",
+            "jobid": "1566523992251795",
+            "objectId": "8433830bcac7d38c67576cfbb9e7bb82",
+            "duration": 487,
+            "attDuration": 487,
+            "attDurationEnc": "db0483dcb2fc5545891eca9daa623188",
+            "otherInfo": "nodeId_705056672-cpi_405603794-enc_abc&courseId=267844243",
+            "defaults": {"courseid": "267844243", "clazzId": "156654120", "knowledgeid": "705056672", "cpi": "405603794"},
+        }
+        with mock.patch.object(client, "get_json", side_effect=_fake_get_json):
+            client.video_progress(card, 0, is_drag=3)
+        self.assertEqual(len(captured_urls), 1)
+        # 严禁将 otherInfo 自带的 &courseId= 编码为 %26courseId%3D
+        self.assertIn("&otherInfo=nodeId_705056672-cpi_405603794-enc_abc&courseId=267844243&jobid=", captured_urls[0])
+        self.assertNotIn("%26courseId%3D", captured_urls[0])
+
+    def test_real_chaoxing_work_form_types_action_and_submit(self) -> None:
+        html = """
+        <form id="form1" name="form1" method="post" action="addStudentWorkNewWeb?_classId=156654120&amp;courseid=267844243&amp;token=tok123&amp;workid=56685575">
+          <input type="hidden" name="pyFlag" id="pyFlag"/>
+          <input type="hidden" name="courseId" value="267844243"/>
+          <input type="hidden" name="answerwqbid" id="answerwqbid"/>
+          <div class="TiMu">
+            <h3 class="questionName">1. 单选题</h3>
+            <ul>
+              <li><input type="radio" name="answer402373666" value="A"/> A. 甲</li>
+              <li><input type="radio" name="answer402373666" value="B"/> B. 乙</li>
+            </ul>
+            <input type="hidden" name="answertype402373666" value="0"/>
+          </div>
+          <div class="TiMu">
+            <h3 class="questionName">2. 多选题</h3>
+            <input type="hidden" name="answer402373667" value=""/>
+            <ul>
+              <li><input type="checkbox" name="answercheck402373667" value="A"/> A. 经济</li>
+              <li><input type="checkbox" name="answercheck402373667" value="B"/> B. 年龄</li>
+              <li><input type="checkbox" name="answercheck402373667" value="C"/> C. 产品</li>
+            </ul>
+            <input type="hidden" name="answertype402373667" value="1"/>
+          </div>
+          <div class="TiMu">
+            <h3 class="questionName">3. 判断题</h3>
+            <ul>
+              <li><input type="radio" name="answer402373668" value="true"/> 对</li>
+              <li><input type="radio" name="answer402373668" value="false"/> 错</li>
+            </ul>
+            <input type="hidden" name="answertype402373668" value="3"/>
+          </div>
+        </form>
+        """
+        qs, hidden = parse_questions_from_work_html(html)
+        self.assertEqual([q["id"] for q in qs], ["402373666", "402373667", "402373668"])
+        self.assertEqual([q["type"] for q in qs], ["0", "1", "3"])
+
+        submit_url = CourseWorker._extract_submit_url(
+            html,
+            base_url="https://mooc1.chaoxing.com/mooc-ans/work/doHomeWorkNew?courseId=267844243",
+        )
+        self.assertIsNotNone(submit_url)
+        assert submit_url is not None
+        self.assertTrue(submit_url.startswith("https://mooc1.chaoxing.com/mooc-ans/work/addStudentWorkNewWeb?_classId=156654120"))
+        self.assertIn("token=tok123", submit_url)
+        self.assertIn("ua=pc", submit_url)
+        self.assertIn("formType=post", submit_url)
+        self.assertIn("saveStatus=1", submit_url)
+        self.assertIn("version=1", submit_url)
+
+        data = build_work_submit_data(
+            qs,
+            {"402373666": "B", "402373667": ["A", "C"], "402373668": False},
+            hidden,
+        )
+        self.assertEqual(data["answer402373666"], "B")
+        self.assertEqual(data["answercheck402373667"], ["A", "C"])
+        self.assertEqual(data["answer402373667"], "AC")
+        self.assertEqual(data["answer402373668"], "false")
+        self.assertEqual(data["answerwqbid"], "402373666,402373667,402373668,")
+        self.assertEqual(data["pyFlag"], "")
+
 
 class StopScriptTests(_TempEnvMixin, unittest.TestCase):
     def test_stop_script_does_not_kill_after_graceful_shutdown(self) -> None:

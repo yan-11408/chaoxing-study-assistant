@@ -893,7 +893,8 @@ class ChaoxingClient:
         if not all((course_id, clazz_id, knowledge_id, job_id, object_id, user_id, dtoken)) or duration <= 0:
             raise RequestError("媒体任务参数或 dtoken/duration 不完整，已跳过。")
         playing_time = max(0, min(int(playing_time), duration))
-        other_info = requests.utils.quote(str(card.get("otherInfo") or card.get("otherinfo") or ""), safe="-_.~")
+        # 注意：超星原生 otherInfo 本身常携带 '&courseId=...' 参数片段，必须原样透传，严禁对 '&' 和 '=' URL 编码。
+        other_info = str(card.get("otherInfo") or card.get("otherinfo") or "")
         begins = int(card.get("begins") or 0)
         ends = int(card.get("ends") or 0)
         clip_end = (duration - ends) if (0 < ends < duration) else duration
